@@ -1,0 +1,596 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_OrderProcessing"
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  modeler:executionPlatform="Camunda Cloud"
+                  modeler:executionPlatformVersion="8.6.0">
+
+  <bpmn:error id="Error_PaymentFailed" name="PaymentFailed" errorCode="PAYMENT_FAILED" />
+
+  <bpmn:message id="Message_PaymentConfirmed" name="payment-confirmed">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=orderId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:process id="order-processing" name="Order Processing Automation" isExecutable="true">
+    <!-- Start Event -->
+    <bpmn:startEvent id="StartEvent_OrderReceived" name="Order Received">
+      <bpmn:outgoing>Flow_StartToValidate</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- Service Task: validate-order -->
+    <bpmn:serviceTask id="Task_ValidateOrder" name="Validate Order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="validate-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_StartToValidate</bpmn:incoming>
+      <bpmn:outgoing>Flow_ValidateToXOR</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Exclusive Gateway (XOR): Valid Order? -->
+    <bpmn:exclusiveGateway id="Gateway_IsValid" name="Is Valid?" default="Flow_InvalidOrder">
+      <bpmn:incoming>Flow_ValidateToXOR</bpmn:incoming>
+      <bpmn:outgoing>Flow_ValidOrder</bpmn:outgoing>
+      <bpmn:outgoing>Flow_InvalidOrder</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Message End Event: Reject Order -->
+    <bpmn:endEvent id="EndEvent_OrderRejected" name="Order Rejected">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-rejection" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_InvalidOrder</bpmn:incoming>
+      <bpmn:incoming>Flow_ManagerRejected</bpmn:incoming>
+      <bpmn:incoming>Flow_ApprovalTimeoutToRejection</bpmn:incoming>
+      <bpmn:messageEventDefinition id="MessageEventDef_Rejection" />
+    </bpmn:endEvent>
+
+    <!-- Business Rule Task: DMN discount-rules -->
+    <bpmn:businessRuleTask id="Task_CalculateDiscount" name="Calculate Discount (DMN)">
+      <bpmn:extensionElements>
+        <zeebe:calledDecision decisionId="discount-rules" resultVariable="discountResult" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_ValidOrder</bpmn:incoming>
+      <bpmn:outgoing>Flow_DiscountToScript</bpmn:outgoing>
+    </bpmn:businessRuleTask>
+
+    <!-- Script Task: FEEL compute-totals -->
+    <bpmn:scriptTask id="Task_ComputeTotals" name="Compute Final Totals (FEEL)">
+      <bpmn:extensionElements>
+        <zeebe:script expression="={finalAmount: amount * (1 - discountResult.discountRate), requiresApproval: (amount * (1 - discountResult.discountRate)) &gt;= discountResult.approvalThreshold}" resultVariable="pricing" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_DiscountToScript</bpmn:incoming>
+      <bpmn:outgoing>Flow_ScriptToApprovalXOR</bpmn:outgoing>
+    </bpmn:scriptTask>
+
+    <!-- Exclusive Gateway (XOR): Requires Manager Approval? -->
+    <bpmn:exclusiveGateway id="Gateway_RequiresApproval" name="Requires Approval?" default="Flow_NeedsApproval">
+      <bpmn:incoming>Flow_ScriptToApprovalXOR</bpmn:incoming>
+      <bpmn:outgoing>Flow_NeedsApproval</bpmn:outgoing>
+      <bpmn:outgoing>Flow_NoApproval</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- User Task: Manager Approval -->
+    <bpmn:userTask id="Task_ManagerApproval" name="Manager Approval">
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:assignmentDefinition candidateGroups="managers" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NeedsApproval</bpmn:incoming>
+      <bpmn:outgoing>Flow_ApprovalToDecision</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <!-- Non-interrupting Boundary Timer Event on User Task -->
+    <bpmn:boundaryEvent id="Event_ApprovalReminder" name="Reminder After 1m" cancelActivity="false" attachedToRef="Task_ManagerApproval">
+      <bpmn:outgoing>Flow_ToApprovalReminder</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_ApprovalReminder">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <bpmn:serviceTask id="Task_SendApprovalReminder" name="Send Approval Reminder">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-approval-reminder" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_ToApprovalReminder</bpmn:incoming>
+      <bpmn:outgoing>Flow_ReminderToEnd</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="EndEvent_ReminderSent" name="Reminder Sent">
+      <bpmn:incoming>Flow_ReminderToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- Interrupting Boundary Timer Event on User Task -->
+    <bpmn:boundaryEvent id="Event_ApprovalTimeout" name="Timeout After 10m" cancelActivity="true" attachedToRef="Task_ManagerApproval">
+      <bpmn:outgoing>Flow_ApprovalTimeoutToRejection</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_ApprovalTimeout">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT10M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <!-- Exclusive Gateway (XOR): Manager Approved? (fail-closed default: reject) -->
+    <bpmn:exclusiveGateway id="Gateway_ManagerDecision" name="Approved?" default="Flow_ManagerRejected">
+      <bpmn:incoming>Flow_ApprovalToDecision</bpmn:incoming>
+      <bpmn:outgoing>Flow_ManagerApproved</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ManagerRejected</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Exclusive Merge Gateway before payment -->
+    <bpmn:exclusiveGateway id="Gateway_MergeBeforePayment">
+      <bpmn:incoming>Flow_NoApproval</bpmn:incoming>
+      <bpmn:incoming>Flow_ManagerApproved</bpmn:incoming>
+      <bpmn:outgoing>Flow_MergeToCharge</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Service Task: Charge Payment -->
+    <bpmn:serviceTask id="Task_ChargePayment" name="Charge Payment">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="charge-payment" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_MergeToCharge</bpmn:incoming>
+      <bpmn:outgoing>Flow_ChargeToEventGateway</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Interrupting Boundary Error Event: PAYMENT_FAILED -->
+    <bpmn:boundaryEvent id="Event_PaymentError" name="Payment Failed" cancelActivity="true" attachedToRef="Task_ChargePayment">
+      <bpmn:outgoing>Flow_PaymentErrorToRecord</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_PaymentFailed" errorRef="Error_PaymentFailed" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:serviceTask id="Task_RecordPaymentFailure" name="Record Payment Failure">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="record-payment-failure" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_PaymentErrorToRecord</bpmn:incoming>
+      <bpmn:outgoing>Flow_RecordFailureToEnd</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="EndEvent_PaymentFailed" name="Payment Failed">
+      <bpmn:incoming>Flow_RecordFailureToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- Event-Based Gateway: Wait for Payment Confirmation or Timeout -->
+    <bpmn:eventBasedGateway id="Gateway_AwaitPaymentConfirmation" name="Await Payment Confirmation">
+      <bpmn:incoming>Flow_ChargeToEventGateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_WaitForMessage</bpmn:outgoing>
+      <bpmn:outgoing>Flow_WaitForTimeout</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <!-- Intermediate Message Catch Event -->
+    <bpmn:intermediateCatchEvent id="Event_PaymentConfirmed" name="Payment Confirmed">
+      <bpmn:incoming>Flow_WaitForMessage</bpmn:incoming>
+      <bpmn:outgoing>Flow_ConfirmedToStatusCheck</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageDef_PaymentConfirmed" messageRef="Message_PaymentConfirmed" />
+    </bpmn:intermediateCatchEvent>
+
+    <!-- Defense-in-depth XOR checking paymentStatus before fulfillment -->
+    <bpmn:exclusiveGateway id="Gateway_PaymentStatus" name="Confirmed?" default="Flow_PaymentNotConfirmed">
+      <bpmn:incoming>Flow_ConfirmedToStatusCheck</bpmn:incoming>
+      <bpmn:outgoing>Flow_PaymentStatusOK</bpmn:outgoing>
+      <bpmn:outgoing>Flow_PaymentNotConfirmed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Intermediate Timer Catch Event -->
+    <bpmn:intermediateCatchEvent id="Event_PaymentTimeout" name="Wait 5m Timeout">
+      <bpmn:incoming>Flow_WaitForTimeout</bpmn:incoming>
+      <bpmn:outgoing>Flow_TimeoutToRefund</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_PaymentTimeout">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_RefundPayment" name="Refund Payment">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="refund-payment" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_TimeoutToRefund</bpmn:incoming>
+      <bpmn:incoming>Flow_PaymentNotConfirmed</bpmn:incoming>
+      <bpmn:outgoing>Flow_RefundToExpired</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Terminate End Event: Order Expired -->
+    <bpmn:endEvent id="EndEvent_OrderExpired" name="Order Expired">
+      <bpmn:incoming>Flow_RefundToExpired</bpmn:incoming>
+      <bpmn:terminateEventDefinition id="TerminateDef_OrderExpired" />
+    </bpmn:endEvent>
+
+    <!-- Parallel Gateway (AND) Fork -->
+    <bpmn:parallelGateway id="Gateway_FulfillmentFork" name="Start Fulfillment">
+      <bpmn:incoming>Flow_PaymentStatusOK</bpmn:incoming>
+      <bpmn:outgoing>Flow_ForkToInventory</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ForkToInvoice</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <bpmn:serviceTask id="Task_ReserveInventory" name="Reserve Inventory">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="reserve-inventory" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_ForkToInventory</bpmn:incoming>
+      <bpmn:outgoing>Flow_InventoryToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_GenerateInvoice" name="Generate Invoice">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="generate-invoice" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_ForkToInvoice</bpmn:incoming>
+      <bpmn:outgoing>Flow_InvoiceToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Parallel Gateway (AND) Join -->
+    <bpmn:parallelGateway id="Gateway_FulfillmentJoin" name="Fulfillment Ready">
+      <bpmn:incoming>Flow_InventoryToJoin</bpmn:incoming>
+      <bpmn:incoming>Flow_InvoiceToJoin</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinToShip</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <bpmn:serviceTask id="Task_ShipOrder" name="Ship Order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="ship-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_JoinToShip</bpmn:incoming>
+      <bpmn:outgoing>Flow_ShipToNotifyFork</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Inclusive Gateway (OR) Fork -->
+    <bpmn:inclusiveGateway id="Gateway_NotifyFork" name="Notify Channels">
+      <bpmn:incoming>Flow_ShipToNotifyFork</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifyEmail</bpmn:outgoing>
+      <bpmn:outgoing>Flow_NotifySMS</bpmn:outgoing>
+      <bpmn:outgoing>Flow_AuditOrder</bpmn:outgoing>
+    </bpmn:inclusiveGateway>
+
+    <bpmn:serviceTask id="Task_NotifyEmail" name="Notify via Email">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-email" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NotifyEmail</bpmn:incoming>
+      <bpmn:outgoing>Flow_EmailToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifySMS" name="Notify via SMS">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify-sms" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_NotifySMS</bpmn:incoming>
+      <bpmn:outgoing>Flow_SMSToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_AuditOrder" name="Audit Order">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="audit-order" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_AuditOrder</bpmn:incoming>
+      <bpmn:outgoing>Flow_AuditToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Inclusive Gateway (OR) Join (supported in Camunda Zeebe 8.6+) -->
+    <bpmn:inclusiveGateway id="Gateway_NotifyJoin" name="Notifications Done">
+      <bpmn:incoming>Flow_EmailToJoin</bpmn:incoming>
+      <bpmn:incoming>Flow_SMSToJoin</bpmn:incoming>
+      <bpmn:incoming>Flow_AuditToJoin</bpmn:incoming>
+      <bpmn:outgoing>Flow_JoinToCompleted</bpmn:outgoing>
+    </bpmn:inclusiveGateway>
+
+    <!-- None End Event: Order Completed -->
+    <bpmn:endEvent id="EndEvent_OrderCompleted" name="Order Completed">
+      <bpmn:incoming>Flow_JoinToCompleted</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- Sequence Flows -->
+    <bpmn:sequenceFlow id="Flow_StartToValidate" sourceRef="StartEvent_OrderReceived" targetRef="Task_ValidateOrder" />
+    <bpmn:sequenceFlow id="Flow_ValidateToXOR" sourceRef="Task_ValidateOrder" targetRef="Gateway_IsValid" />
+    <bpmn:sequenceFlow id="Flow_ValidOrder" name="yes" sourceRef="Gateway_IsValid" targetRef="Task_CalculateDiscount">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=isValid = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_InvalidOrder" name="no" sourceRef="Gateway_IsValid" targetRef="EndEvent_OrderRejected" />
+    <bpmn:sequenceFlow id="Flow_DiscountToScript" sourceRef="Task_CalculateDiscount" targetRef="Task_ComputeTotals" />
+    <bpmn:sequenceFlow id="Flow_ScriptToApprovalXOR" sourceRef="Task_ComputeTotals" targetRef="Gateway_RequiresApproval" />
+    <bpmn:sequenceFlow id="Flow_NeedsApproval" name="yes" sourceRef="Gateway_RequiresApproval" targetRef="Task_ManagerApproval" />
+    <bpmn:sequenceFlow id="Flow_NoApproval" name="no" sourceRef="Gateway_RequiresApproval" targetRef="Gateway_MergeBeforePayment">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=pricing.requiresApproval = false</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_ApprovalToDecision" sourceRef="Task_ManagerApproval" targetRef="Gateway_ManagerDecision" />
+    <bpmn:sequenceFlow id="Flow_ToApprovalReminder" sourceRef="Event_ApprovalReminder" targetRef="Task_SendApprovalReminder" />
+    <bpmn:sequenceFlow id="Flow_ReminderToEnd" sourceRef="Task_SendApprovalReminder" targetRef="EndEvent_ReminderSent" />
+    <bpmn:sequenceFlow id="Flow_ApprovalTimeoutToRejection" sourceRef="Event_ApprovalTimeout" targetRef="EndEvent_OrderRejected" />
+    <bpmn:sequenceFlow id="Flow_ManagerApproved" name="yes" sourceRef="Gateway_ManagerDecision" targetRef="Gateway_MergeBeforePayment">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=approved = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_ManagerRejected" name="no" sourceRef="Gateway_ManagerDecision" targetRef="EndEvent_OrderRejected" />
+    <bpmn:sequenceFlow id="Flow_MergeToCharge" sourceRef="Gateway_MergeBeforePayment" targetRef="Task_ChargePayment" />
+    <bpmn:sequenceFlow id="Flow_ChargeToEventGateway" sourceRef="Task_ChargePayment" targetRef="Gateway_AwaitPaymentConfirmation" />
+    <bpmn:sequenceFlow id="Flow_PaymentErrorToRecord" sourceRef="Event_PaymentError" targetRef="Task_RecordPaymentFailure" />
+    <bpmn:sequenceFlow id="Flow_RecordFailureToEnd" sourceRef="Task_RecordPaymentFailure" targetRef="EndEvent_PaymentFailed" />
+    <bpmn:sequenceFlow id="Flow_WaitForMessage" sourceRef="Gateway_AwaitPaymentConfirmation" targetRef="Event_PaymentConfirmed" />
+    <bpmn:sequenceFlow id="Flow_WaitForTimeout" sourceRef="Gateway_AwaitPaymentConfirmation" targetRef="Event_PaymentTimeout" />
+    <bpmn:sequenceFlow id="Flow_ConfirmedToStatusCheck" sourceRef="Event_PaymentConfirmed" targetRef="Gateway_PaymentStatus" />
+    <bpmn:sequenceFlow id="Flow_PaymentStatusOK" name="confirmed/paid" sourceRef="Gateway_PaymentStatus" targetRef="Gateway_FulfillmentFork">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=paymentStatus = "CONFIRMED" or paymentStatus = "PAID"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_PaymentNotConfirmed" name="other" sourceRef="Gateway_PaymentStatus" targetRef="Task_RefundPayment" />
+    <bpmn:sequenceFlow id="Flow_TimeoutToRefund" sourceRef="Event_PaymentTimeout" targetRef="Task_RefundPayment" />
+    <bpmn:sequenceFlow id="Flow_RefundToExpired" sourceRef="Task_RefundPayment" targetRef="EndEvent_OrderExpired" />
+    <bpmn:sequenceFlow id="Flow_ForkToInventory" sourceRef="Gateway_FulfillmentFork" targetRef="Task_ReserveInventory" />
+    <bpmn:sequenceFlow id="Flow_ForkToInvoice" sourceRef="Gateway_FulfillmentFork" targetRef="Task_GenerateInvoice" />
+    <bpmn:sequenceFlow id="Flow_InventoryToJoin" sourceRef="Task_ReserveInventory" targetRef="Gateway_FulfillmentJoin" />
+    <bpmn:sequenceFlow id="Flow_InvoiceToJoin" sourceRef="Task_GenerateInvoice" targetRef="Gateway_FulfillmentJoin" />
+    <bpmn:sequenceFlow id="Flow_JoinToShip" sourceRef="Gateway_FulfillmentJoin" targetRef="Task_ShipOrder" />
+    <bpmn:sequenceFlow id="Flow_ShipToNotifyFork" sourceRef="Task_ShipOrder" targetRef="Gateway_NotifyFork" />
+    <bpmn:sequenceFlow id="Flow_NotifyEmail" name="email" sourceRef="Gateway_NotifyFork" targetRef="Task_NotifyEmail">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=notifyByEmail = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_NotifySMS" name="sms" sourceRef="Gateway_NotifyFork" targetRef="Task_NotifySMS">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=notifyBySMS = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_AuditOrder" name="always" sourceRef="Gateway_NotifyFork" targetRef="Task_AuditOrder">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_EmailToJoin" sourceRef="Task_NotifyEmail" targetRef="Gateway_NotifyJoin" />
+    <bpmn:sequenceFlow id="Flow_SMSToJoin" sourceRef="Task_NotifySMS" targetRef="Gateway_NotifyJoin" />
+    <bpmn:sequenceFlow id="Flow_AuditToJoin" sourceRef="Task_AuditOrder" targetRef="Gateway_NotifyJoin" />
+    <bpmn:sequenceFlow id="Flow_JoinToCompleted" sourceRef="Gateway_NotifyJoin" targetRef="EndEvent_OrderCompleted" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_OrderProcessing">
+    <bpmndi:BPMNPlane id="BPMNPlane_OrderProcessing" bpmnElement="order-processing">
+      <bpmndi:BPMNShape id="Shape_Start" bpmnElement="StartEvent_OrderReceived"><dc:Bounds x="120" y="282" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Validate" bpmnElement="Task_ValidateOrder"><dc:Bounds x="200" y="260" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_IsValid" bpmnElement="Gateway_IsValid" isMarkerVisible="true"><dc:Bounds x="345" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Rejected" bpmnElement="EndEvent_OrderRejected"><dc:Bounds x="600" y="80" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Discount" bpmnElement="Task_CalculateDiscount"><dc:Bounds x="440" y="260" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Compute" bpmnElement="Task_ComputeTotals"><dc:Bounds x="580" y="260" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ReqApproval" bpmnElement="Gateway_RequiresApproval" isMarkerVisible="true"><dc:Bounds x="725" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Approval" bpmnElement="Task_ManagerApproval"><dc:Bounds x="820" y="120" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ReminderEvt" bpmnElement="Event_ApprovalReminder"><dc:Bounds x="832" y="102" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ReminderTask" bpmnElement="Task_SendApprovalReminder"><dc:Bounds x="960" y="40" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ReminderEnd" bpmnElement="EndEvent_ReminderSent"><dc:Bounds x="1102" y="62" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_TimeoutEvt" bpmnElement="Event_ApprovalTimeout"><dc:Bounds x="802" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ManagerDec" bpmnElement="Gateway_ManagerDecision" isMarkerVisible="true"><dc:Bounds x="1025" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_MergePay" bpmnElement="Gateway_MergeBeforePayment" isMarkerVisible="true"><dc:Bounds x="1025" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Charge" bpmnElement="Task_ChargePayment"><dc:Bounds x="1120" y="260" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_PayErrEvt" bpmnElement="Event_PaymentError"><dc:Bounds x="1152" y="322" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_RecPayFail" bpmnElement="Task_RecordPaymentFailure"><dc:Bounds x="1120" y="410" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_PayFailEnd" bpmnElement="EndEvent_PaymentFailed"><dc:Bounds x="1262" y="432" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EventGW" bpmnElement="Gateway_AwaitPaymentConfirmation"><dc:Bounds x="1265" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_PayConf" bpmnElement="Event_PaymentConfirmed"><dc:Bounds x="1362" y="282" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_PayStatusGW" bpmnElement="Gateway_PaymentStatus" isMarkerVisible="true"><dc:Bounds x="1445" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_PayTimeout" bpmnElement="Event_PaymentTimeout"><dc:Bounds x="1362" y="432" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Refund" bpmnElement="Task_RefundPayment"><dc:Bounds x="1440" y="410" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ExpiredEnd" bpmnElement="EndEvent_OrderExpired"><dc:Bounds x="1582" y="432" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_FulfillFork" bpmnElement="Gateway_FulfillmentFork"><dc:Bounds x="1545" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Inventory" bpmnElement="Task_ReserveInventory"><dc:Bounds x="1640" y="190" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Invoice" bpmnElement="Task_GenerateInvoice"><dc:Bounds x="1640" y="330" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_FulfillJoin" bpmnElement="Gateway_FulfillmentJoin"><dc:Bounds x="1785" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Ship" bpmnElement="Task_ShipOrder"><dc:Bounds x="1880" y="260" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_NotifyFork" bpmnElement="Gateway_NotifyFork"><dc:Bounds x="2025" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_NotifyEmail" bpmnElement="Task_NotifyEmail"><dc:Bounds x="2120" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_NotifySMS" bpmnElement="Task_NotifySMS"><dc:Bounds x="2120" y="260" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Audit" bpmnElement="Task_AuditOrder"><dc:Bounds x="2120" y="360" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_NotifyJoin" bpmnElement="Gateway_NotifyJoin"><dc:Bounds x="2265" y="275" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Completed" bpmnElement="EndEvent_OrderCompleted"><dc:Bounds x="2362" y="282" width="36" height="36" /></bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Edge_Flow_StartToValidate" bpmnElement="Flow_StartToValidate">
+        <di:waypoint x="156" y="300" />
+        <di:waypoint x="200" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ValidateToXOR" bpmnElement="Flow_ValidateToXOR">
+        <di:waypoint x="300" y="300" />
+        <di:waypoint x="345" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ValidOrder" bpmnElement="Flow_ValidOrder">
+        <di:waypoint x="395" y="300" />
+        <di:waypoint x="440" y="300" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="402" y="282" width="31" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_InvalidOrder" bpmnElement="Flow_InvalidOrder">
+        <di:waypoint x="370" y="275" />
+        <di:waypoint x="370" y="98" />
+        <di:waypoint x="600" y="98" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="335" y="170" width="30" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_DiscountToScript" bpmnElement="Flow_DiscountToScript">
+        <di:waypoint x="540" y="300" />
+        <di:waypoint x="580" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ScriptToApprovalXOR" bpmnElement="Flow_ScriptToApprovalXOR">
+        <di:waypoint x="680" y="300" />
+        <di:waypoint x="725" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_NeedsApproval" bpmnElement="Flow_NeedsApproval">
+        <di:waypoint x="750" y="275" />
+        <di:waypoint x="750" y="230" />
+        <di:waypoint x="850" y="230" />
+        <di:waypoint x="850" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="716" y="247" width="31" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_NoApproval" bpmnElement="Flow_NoApproval">
+        <di:waypoint x="775" y="300" />
+        <di:waypoint x="1025" y="300" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="885" y="282" width="30" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ApprovalToDecision" bpmnElement="Flow_ApprovalToDecision">
+        <di:waypoint x="920" y="160" />
+        <di:waypoint x="1025" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ToApprovalReminder" bpmnElement="Flow_ToApprovalReminder">
+        <di:waypoint x="850" y="102" />
+        <di:waypoint x="850" y="80" />
+        <di:waypoint x="960" y="80" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ReminderToEnd" bpmnElement="Flow_ReminderToEnd">
+        <di:waypoint x="1060" y="80" />
+        <di:waypoint x="1102" y="80" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ApprovalTimeoutToRejection" bpmnElement="Flow_ApprovalTimeoutToRejection">
+        <di:waypoint x="802" y="160" />
+        <di:waypoint x="780" y="160" />
+        <di:waypoint x="780" y="98" />
+        <di:waypoint x="636" y="98" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ManagerApproved" bpmnElement="Flow_ManagerApproved">
+        <di:waypoint x="1050" y="185" />
+        <di:waypoint x="1050" y="275" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1055" y="212" width="31" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ManagerRejected" bpmnElement="Flow_ManagerRejected">
+        <di:waypoint x="1075" y="160" />
+        <di:waypoint x="1150" y="160" />
+        <di:waypoint x="1150" y="20" />
+        <di:waypoint x="618" y="20" />
+        <di:waypoint x="618" y="80" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1154" y="120" width="30" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_MergeToCharge" bpmnElement="Flow_MergeToCharge">
+        <di:waypoint x="1075" y="300" />
+        <di:waypoint x="1120" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ChargeToEventGateway" bpmnElement="Flow_ChargeToEventGateway">
+        <di:waypoint x="1220" y="300" />
+        <di:waypoint x="1265" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_PaymentErrorToRecord" bpmnElement="Flow_PaymentErrorToRecord">
+        <di:waypoint x="1170" y="358" />
+        <di:waypoint x="1170" y="410" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_RecordFailureToEnd" bpmnElement="Flow_RecordFailureToEnd">
+        <di:waypoint x="1220" y="450" />
+        <di:waypoint x="1262" y="450" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_WaitForMessage" bpmnElement="Flow_WaitForMessage">
+        <di:waypoint x="1315" y="300" />
+        <di:waypoint x="1362" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_WaitForTimeout" bpmnElement="Flow_WaitForTimeout">
+        <di:waypoint x="1290" y="325" />
+        <di:waypoint x="1290" y="378.5" />
+        <di:waypoint x="1380" y="378.5" />
+        <di:waypoint x="1380" y="432" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ConfirmedToStatusCheck" bpmnElement="Flow_ConfirmedToStatusCheck">
+        <di:waypoint x="1398" y="300" />
+        <di:waypoint x="1445" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_PaymentStatusOK" bpmnElement="Flow_PaymentStatusOK">
+        <di:waypoint x="1495" y="300" />
+        <di:waypoint x="1545" y="300" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1492" y="254" width="108" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_PaymentNotConfirmed" bpmnElement="Flow_PaymentNotConfirmed">
+        <di:waypoint x="1470" y="325" />
+        <di:waypoint x="1470" y="367.5" />
+        <di:waypoint x="1490" y="367.5" />
+        <di:waypoint x="1490" y="410" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1421" y="340" width="45" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_TimeoutToRefund" bpmnElement="Flow_TimeoutToRefund">
+        <di:waypoint x="1398" y="450" />
+        <di:waypoint x="1440" y="450" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_RefundToExpired" bpmnElement="Flow_RefundToExpired">
+        <di:waypoint x="1540" y="450" />
+        <di:waypoint x="1582" y="450" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ForkToInventory" bpmnElement="Flow_ForkToInventory">
+        <di:waypoint x="1595" y="300" />
+        <di:waypoint x="1617.5" y="300" />
+        <di:waypoint x="1617.5" y="230" />
+        <di:waypoint x="1640" y="230" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ForkToInvoice" bpmnElement="Flow_ForkToInvoice">
+        <di:waypoint x="1595" y="300" />
+        <di:waypoint x="1617.5" y="300" />
+        <di:waypoint x="1617.5" y="370" />
+        <di:waypoint x="1640" y="370" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_InventoryToJoin" bpmnElement="Flow_InventoryToJoin">
+        <di:waypoint x="1740" y="230" />
+        <di:waypoint x="1762.5" y="230" />
+        <di:waypoint x="1762.5" y="300" />
+        <di:waypoint x="1785" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_InvoiceToJoin" bpmnElement="Flow_InvoiceToJoin">
+        <di:waypoint x="1740" y="370" />
+        <di:waypoint x="1762.5" y="370" />
+        <di:waypoint x="1762.5" y="300" />
+        <di:waypoint x="1785" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_JoinToShip" bpmnElement="Flow_JoinToShip">
+        <di:waypoint x="1835" y="300" />
+        <di:waypoint x="1880" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_ShipToNotifyFork" bpmnElement="Flow_ShipToNotifyFork">
+        <di:waypoint x="1980" y="300" />
+        <di:waypoint x="2025" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_NotifyEmail" bpmnElement="Flow_NotifyEmail">
+        <di:waypoint x="2075" y="300" />
+        <di:waypoint x="2097.5" y="300" />
+        <di:waypoint x="2097.5" y="200" />
+        <di:waypoint x="2120" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2046" y="230" width="45" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_NotifySMS" bpmnElement="Flow_NotifySMS">
+        <di:waypoint x="2075" y="300" />
+        <di:waypoint x="2120" y="300" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2101" y="343" width="31" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_AuditOrder" bpmnElement="Flow_AuditOrder">
+        <di:waypoint x="2075" y="300" />
+        <di:waypoint x="2097.5" y="300" />
+        <di:waypoint x="2097.5" y="400" />
+        <di:waypoint x="2120" y="400" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2040" y="336" width="52" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_EmailToJoin" bpmnElement="Flow_EmailToJoin">
+        <di:waypoint x="2220" y="200" />
+        <di:waypoint x="2242.5" y="200" />
+        <di:waypoint x="2242.5" y="300" />
+        <di:waypoint x="2265" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_SMSToJoin" bpmnElement="Flow_SMSToJoin">
+        <di:waypoint x="2220" y="300" />
+        <di:waypoint x="2265" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_AuditToJoin" bpmnElement="Flow_AuditToJoin">
+        <di:waypoint x="2220" y="400" />
+        <di:waypoint x="2242.5" y="400" />
+        <di:waypoint x="2242.5" y="300" />
+        <di:waypoint x="2265" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Flow_JoinToCompleted" bpmnElement="Flow_JoinToCompleted">
+        <di:waypoint x="2315" y="300" />
+        <di:waypoint x="2362" y="300" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

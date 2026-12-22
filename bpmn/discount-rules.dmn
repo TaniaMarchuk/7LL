@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+             id="Definitions_DiscountRules"
+             name="Order Discount Rules"
+             namespace="http://camunda.org/schema/1.0/dmn"
+             modeler:executionPlatform="Camunda Cloud"
+             modeler:executionPlatformVersion="8.6.0">
+  <decision id="discount-rules" name="Calculate Discount and Approval Threshold">
+    <decisionTable id="DecisionTable_DiscountRules" hitPolicy="FIRST">
+      <input id="Input_CustomerTier" label="Customer Tier">
+        <inputExpression id="InputExpression_CustomerTier" typeRef="string">
+          <text>customerTier</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Amount" label="Order Amount">
+        <inputExpression id="InputExpression_Amount" typeRef="number">
+          <text>amount</text>
+        </inputExpression>
+      </input>
+      <output id="Output_DiscountRate" label="Discount Rate" name="discountRate" typeRef="number" />
+      <output id="Output_ApprovalThreshold" label="Approval Threshold" name="approvalThreshold" typeRef="number" />
+      <rule id="Rule_VIP_Large">
+        <inputEntry id="IE_1_1"><text>"VIP"</text></inputEntry>
+        <inputEntry id="IE_1_2"><text>&gt;= 1000</text></inputEntry>
+        <outputEntry id="OE_1_1"><text>0.15</text></outputEntry>
+        <outputEntry id="OE_1_2"><text>5000</text></outputEntry>
+      </rule>
+      <rule id="Rule_VIP_Base">
+        <inputEntry id="IE_2_1"><text>"VIP"</text></inputEntry>
+        <inputEntry id="IE_2_2"><text></text></inputEntry>
+        <outputEntry id="OE_2_1"><text>0.10</text></outputEntry>
+        <outputEntry id="OE_2_2"><text>5000</text></outputEntry>
+      </rule>
+      <rule id="Rule_Gold_Large">
+        <inputEntry id="IE_3_1"><text>"GOLD"</text></inputEntry>
+        <inputEntry id="IE_3_2"><text>&gt;= 500</text></inputEntry>
+        <outputEntry id="OE_3_1"><text>0.07</text></outputEntry>
+        <outputEntry id="OE_3_2"><text>2000</text></outputEntry>
+      </rule>
+      <rule id="Rule_Gold_Base">
+        <inputEntry id="IE_4_1"><text>"GOLD"</text></inputEntry>
+        <inputEntry id="IE_4_2"><text></text></inputEntry>
+        <outputEntry id="OE_4_1"><text>0.05</text></outputEntry>
+        <outputEntry id="OE_4_2"><text>2000</text></outputEntry>
+      </rule>
+      <rule id="Rule_Default">
+        <inputEntry id="IE_5_1"><text></text></inputEntry>
+        <inputEntry id="IE_5_2"><text></text></inputEntry>
+        <outputEntry id="OE_5_1"><text>0.0</text></outputEntry>
+        <outputEntry id="OE_5_2"><text>1000</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_1">
+      <dmndi:DMNShape id="DMNShape_DiscountRules" dmnElementRef="discount-rules">
+        <dc:Bounds height="80" width="180" x="160" y="100" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

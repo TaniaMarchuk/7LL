@@ -1,0 +1,156 @@
+# Результати перевірки проєкту (bugs.txt)
+
+Дата: 2026-12-22
+Перевірено: `go vet ./...` — без зауважень; `go test -race -count=1 ./...` — усі тести проходять.
+Покриття на момент перевірки: cmd/server 29.8%, config 98.6%, domain 95.9%, httpapi 90.3%, workflow 84.7%.
+
+## Високий/середній пріоритет
+
+1. **Fail-open гілка погодження менеджера** — `bpmn/order-processing.bpmn:73,304`
+   `Gateway_RequiresApproval` має `default="Flow_NoApproval"`. Якщо `pricing.requiresApproval`
+   відсутнє/null/не обчислене, замовлення автоматично проходить без погодження менеджера.
+   Для фінансової логіки краще fail-closed: default на гілку погодження або інцідент/відмова.
+
+2. **Ненадійний healthcheck Zeebe у docker-compose** — `docker-compose.yml:19-24`
+   `curl -sf http://localhost:9600/ready`: у Zeebe 8.5+/8.6 legacy `/ready` — це 301-редирект на
+   `/actuator/health/readiness`. `curl -f` без `-L` не слідує за редиректом і вважає 3xx успіхом,
+   тому контейнер може стати "healthy", навіть якщо брокер ще не готовий. До того ж curl може бути
+   відсутній в образі (офіційний compose для Zeebe використовує TCP-перевірку/actuator endpoint).
+   Використати `curl -fL http://localhost:9600/actuator/health/readiness` або TCP/bash перевірку.
+
+3. **Немає захисту від дублікатів orderId і неоднозначна кореляція повідомлень**
+   — `internal/httpapi/server.go:103-133,135-175`
+   Кожен `POST /api/v1/orders` створює новий інстанс процесу з тим самим `orderId`; повторний
+   запит/retry клієнта породжує дублікати процесів. Кореляція `payment-confirmed` йде лише за
+   `orderId` (`correlationKey = "=orderId"`), тож при дублікатах повідомлення може прийти не в той
+   інстанс. Потрібна ідемпотентність (унікальність orderId / перевірка існуючого інстансу).
+
+4. **Нульовий RequestTimeout ламає обробку job-ів** — `internal/workflow/zeebe.go:73-85,196`
+   У `NewZeebeAdapterWithClient` для `MessageTTL` є дефолт, а для `RequestTimeout` — ні.
+   Якщо адаптер створено з zero-value `config.Config{}`, `context.WithTimeout(z.workerCtx, 0)`
+   миттєво скасовує контекст кожного job-а (і worker request timeout теж 0). Потрібен дефолт
+   і/або валідація `timeout > 0`.
+
+5. **Глобальна мутація env і неповне перекриття змінних Zeebe SDK**
+   — `internal/workflow/zeebe.go:43-52`
+   `NewZeebeAdapter` робить `os.Unsetenv` для трьох змінних у всьому процесі (побічний ефект для
+   інших компонентів/тестів), причому не чистить інші env-змінні SDK (`ZEEBE_CLIENT_ID`,
+   `ZEEBE_CLIENT_SECRET`, `ZEEBE_AUTHORIZATION_SERVER_URL`, `ZEEBE_CA_CERTIFICATE_PATH` тощо), які
+   можуть непомітно перевизначити auth/TLS. Краще явно формувати `ClientConfig` без side effects.
+
+6. **Неповна валідація в job-handler `ValidateOrder` + розсинхрон з DMN**
+   — `internal/workflow/handlers.go:60-91`, `internal/domain/order.go:175-187`,
+     `bpmn/discount-rules.dmn:26-53`
+   Handler не перевіряє `customerEmail`, не обмежує кількість/довжину `items`
+   (`MaxItemsCount`, `MaxItemLength`), дозволяє відсутні `customerTier`/`currency`.
+   Крім того, `IsValidTier` приймає `"vip"`/`" VIP "` (trim+upper), але handler не нормалізує
+   значення; DMN порівнює сирий `customerTier` з `"VIP"`/`"GOLD"`/`"STANDARD"`. При старті процесу
+   не через HTTP API (напр., напряму через Zeebe) валідне з точки зору handler-а `"vip"` отримає
+   0% знижки замість VIP-знижки. Потрібна спільна валідація й нормалізація.
+
+7. **Тихий fallback на суму без знижки при зламаному `pricing`**
+   — `internal/workflow/handlers.go:331-343,94-122`
+   Якщо `pricing` відсутній/неправильного типу/`finalAmount` не число, `finalAmountVar` мовчки
+   повертає початковий `amount`, і `ChargePayment` стягує повну суму замість помилки. Для
+   розрахунку платежу це fail-open: краще кидати `PAYMENT_FAILED`/інцідент. Тест
+   `handlers_test.go:107-119` наразі закріплює fallback.
+
+8. **Некоректне завершення in-flight job-ів під час graceful shutdown**
+   — `internal/workflow/zeebe.go:226-249`
+   `Close()` спочатку викликає `z.cancelWork()`, а вже потім `jw.Close()`. Через це контексти
+   активних handler-ів скасовуються, handler може викликати `Fail`/`FailJob` замість нормального
+   завершення роботи (втрата/повторна обробка задач при rolling deploy). Також немає заборони на
+   `StartWorkers` після `Close`. Спочатку зупинити polling/дочекатися in-flight, потім скасовувати.
+
+9. **Неузгоджені бізнес-ліміти суми** — `internal/domain/order.go:39-40`,
+   `internal/workflow/handlers.go:111-115`
+   API приймає замовлення до 1 000 000, а `ChargePayment` відхиляє все > 50 000 (`PAYMENT_FAILED`).
+   Максимальна знижка 15%, тож замовлення > ~58 823 гарантовано проходять валідацію HTTP і
+   запускають процес, але детерміновано падають на оплаті. Ліміти варто узгодити/перевіряти вже
+   на вході та задокументувати.
+
+10. **Підтвердження оплати завжди повертає 202 навіть для неіснуючого замовлення**
+    — `internal/httpapi/server.go:152-174`
+    `PublishMessage` приймає повідомлення в буфер Zeebe на TTL, тому відповідь `202 published`
+    повертається, навіть якщо інстансу/підписки для `orderId` немає. Це приховує помилки клієнта
+    й може вводити в оману. Варто щонайменше документувати семантику або перевіряти існування
+    очікування/інстансу.
+
+11. **Таймаут погодження менеджера завершує процес без компенсації/сповіщення**
+    — `bpmn/order-processing.bpmn:110-121`
+    На відміну від таймауту оплати (refund + terminate), таймаут менеджера веде одразу в terminate
+    end event без `refund`/`notify-rejection`/аудиту. Замовлення «зникає» без сліду в бізнес-логіці;
+    перевірити, чи це навмисно.
+
+## Низький пріоритет / конфігурація / безпека
+
+12. **Слабкі місця автентифікації та rate limiting** — `internal/httpapi/server.go:177-189`,
+    `docker-compose.yml:31-42`, `.env.example:12-14`
+    `API_KEY` опційний: порожнє значення повністю вимикає автентифікацію; немає rate limiting,
+    немає авторизації на рівні замовлення (будь-який власник ключа може підтвердити будь-який
+    `orderId`). У `.env.example` та `docker-compose.yml` увімкнено `ALLOW_PAYMENT_ERR_SIMULATION=true`
+    і не задано `API_KEY` — небезпечно для copy-paste за межі локальної демо-розробки.
+
+13. **Прогалини валідації конфігурації** — `internal/config/config.go:63-66,103-110`
+    `net.SplitHostPort` приймає `host:`/нечисловий порт; `HTTP_ADDR` взагалі не валідується і падає
+    лише на `ListenAndServe`; `API_KEY` з самих пробілів тихо перетворюється на порожній рядок і
+    вимикає автентифікацію замість помилки. Варто валідувати обидві адреси та забороняти
+    whitespace-only/слабкий ключ.
+
+14. **Таймаут Shutdown коротший за дозволений RequestTimeout** — `cmd/server/main.go:103-105`,
+    `internal/config/config.go:45-47`, `cmd/server/main.go:74-85`
+    `Shutdown` має жорсткі 10с, тоді як `REQUEST_TIMEOUT` може бути до 60с (а `WriteTimeout` =
+    RequestTimeout+5s). Тривалі запити можуть бути обірвані на 10-й секунді; `ReadTimeout` також
+    жорстко 10с. Варто виводити з конфігурації.
+
+15. **Семантика `WORKER_MAX_JOBS_ACTIVE`** — `internal/workflow/zeebe.go:170-192`
+    `MaxJobsActive(maxJobsActive)` застосовується до кожного з 12 job-типів окремо, тому реальний
+    максимум активних задач до 12× значення (32 → до 384), що може не відповідати очікуванням
+    «ліміт активних задач». Уточнити документацію або розподіляти бюджет.
+
+16. **Дрібні неточності валідації/повідомлень** — `internal/domain/order.go:49,103-104,116-137`
+    - `IsValidCurrency` приймає будь-які 3 латинські літери (`^[A-Za-z]{3}$`), хоча README каже
+      «ISO code»;
+    - повідомлення про помилку `amount` каже «between 0 and …», хоча `amount <= 0` відхиляється;
+    - `ToVariables` не перевіряє валідність і мовчки передає сирий email/items, якщо викликати без
+      `Validate()`;
+    - regex `idPattern` хардкодить `63` замість `MaxIDLength`.
+
+17. **TOCTOU/відсутність обмеження шляхів у DeployResources** — `internal/workflow/zeebe.go:98-127`
+    `os.Stat` потім `os.ReadFile` (між ними файл може змінитися/бути symlink на більший файл);
+    перевіряється лише розширення. Шляхи з конфігу (довірене джерело), тому низький ризик, але
+    для defense-in-depth варто відкривати файл один раз і перевіряти розмір на відкритому fd.
+
+18. **Покриття тестами та їх якість** — `Makefile`, `cmd/server/main_test.go`,
+    `internal/workflow/model_test.go`
+    - `cmd/server` має лише 29.8% statement coverage (нижче орієнтиру 80%); `run()`, реальний
+      startup/shutdown і wiring не тестуються;
+    - немає інтеграційних/E2E тестів із реальним Zeebe (Testcontainers тощо) — тести не
+      перевіряють, що BPMN/DMN реально деплояться і процес проходить;
+    - `model_test.go` перевіряє лише наявність підрядків у XML, тому не зловить невалідні
+      sequenceFlow/посилання/умови;
+    - `Makefile` (`cover`) не забезпечує мінімальний coverage threshold;
+    - немає тестів на `NewZeebeAdapter`, `StartWorkers`, конкурентний `Close`.
+
+19. **Відтворюваність збірки й експлуатація** — `Dockerfile:1`, `docker-compose.yml:2-24`
+    - базовий образ `golang:1.25-alpine` плаваючий, тоді як `go.mod` фіксує `go 1.25.6`; краще
+      пінити `golang:1.25.6-alpine`;
+    - у Zeebe-сервісу немає persistent volume (дані/стан губляться при перестворенні контейнера);
+    - у `app` немає healthcheck у compose (лише у Zeebe);
+    - `.dockerignore` не виключає `.opencode` (хоч Dockerfile копіює лише конкретні шляхи, контекст
+      збірки все одно може містити зайве).
+
+## Додаткова перевірка BPMN/DMN діаграм (DI)
+
+20. **У BPMN діаграмі відсутні всі зв'язки (BPMNEdge)** — `bpmn/order-processing.bpmn:347-386`
+    У `<bpmndi:BPMNDiagram>` є 36 `<bpmndi:BPMNShape>` (по одному на кожен flow node/event,
+    усі позиції й прив'язки boundary-подій коректні), але **0 `<bpmndi:BPMNEdge>`** для
+    38 sequenceFlow. У результаті діаграма рендериться як набір розрізнених фігур без стрілок,
+    умовних переходів і підписів (`yes`/`no`, `email`/`sms`, `confirmed/paid`, `always` тощо).
+    Крім того, відсутні `BPMNLabel` (0 шт.) — підписи потоків не відображатимуться, навіть якщо
+    додати edges без waypoint-ів.
+    Семантична частина BPMN при цьому узгоджена: усі sourceRef/targetRef існують, incoming/outgoing
+    збігаються, дублікатів id немає, boundary-події центровані на межах своїх задач.
+    Що додати: `<bpmndi:BPMNEdge id="Edge_<flowId>" bpmnElement="<flowId>">` з мінімум двома
+    `<di:waypoint>` для кожного з 38 потоків та, за потреби, `<bpmndi:BPMNLabel>` для підписаних
+    потоків. DMN DI містить лише один `DMNShape` для decision — для однієї таблиці цього достатньо.

@@ -1,0 +1,41 @@
+# Secrets and environment variables
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Go binaries and test artifacts
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Dependencies
+/vendor/
+
+# IDEs and editors (GoLand, VS Code)
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Local AI agent caches, logs, and memory
+.ecc/
+.claude/
+.opencode/node_modules/
+.agents/
+*.log
+tmp/

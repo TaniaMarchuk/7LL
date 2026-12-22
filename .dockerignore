@@ -1,0 +1,13 @@
+.git
+.agents
+.gemini
+.env
+.env.*
+bin/
+*.test
+*.out
+README.md
+docker-compose.yml
+.opencode
+bugs.txt
+coverage.out

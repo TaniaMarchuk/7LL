@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "ecc.install.v1",
+  "installedAt": "2026-12-22T12:41:22.371Z",
+  "target": {
+    "id": "gemini-project",
+    "target": "gemini",
+    "kind": "project",
+    "root": "/home/tetiana/GolandProjects/7LL/.gemini",
+    "installStatePath": "/home/tetiana/GolandProjects/7LL/.gemini/ecc-install-state.json"
+  },
+  "request": {
+    "profile": "minimal",
+    "modules": [],
+    "includeComponents": [],
+    "excludeComponents": [],
+    "legacyLanguages": [],
+    "legacyMode": false,
+    "hookConsent": null,
+    "trust": false,
+    "consentMcp": []
+  },
+  "resolution": {
+    "selectedModules": [
+      "platform-configs",
+      "shared-script-utils"
+    ],
+    "skippedModules": [
+      "rules-core",
+      "agents-core",
+      "commands-core",
+      "workflow-quality"
+    ]
+  },
+  "source": {
+    "repoVersion": "2.2.3",
+    "repoUrl": null,
+    "repoCommit": "40de59afeb0e345d880c9847ee7e4abaf77a918e",
+    "manifestVersion": 1
+  },
+  "operations": [
+    {
+      "kind": "copy-file",
+      "moduleId": "platform-configs",
+      "sourcePath": "/home/tetiana/ECC/.gemini/GEMINI.md",
+      "sourceRelativePath": ".gemini/GEMINI.md",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/GEMINI.md",
+      "strategy": "sync-root-children",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "faadb5e60613e1e7a14e8362afb1ba3a7ce989210651f959648819ea2076a250"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "platform-configs",
+      "sourcePath": "/home/tetiana/ECC/mcp-configs/mcp-servers.json",
+      "sourceRelativePath": "mcp-configs/mcp-servers.json",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/mcp-configs/mcp-servers.json",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "366c0db48d6ff6979990691b5557f3b4f09c9f812cad48bdb8470a92bde78b13"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "platform-configs",
+      "sourcePath": "/home/tetiana/ECC/scripts/auto-update.js",
+      "sourceRelativePath": "scripts/auto-update.js",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/scripts/auto-update.js",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "e97450221286c973a34828f20eb5c31964f88feb8aef1aef79832c83e17b860d"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "platform-configs",
+      "sourcePath": "/home/tetiana/ECC/scripts/setup-package-manager.js",
+      "sourceRelativePath": "scripts/setup-package-manager.js",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/scripts/setup-package-manager.js",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "4b245f6828b8c18daad27df66282b43ef5b36d4098dc4e52ecf6ca8b949bb6d9"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "platform-configs",
+      "sourcePath": "/home/tetiana/ECC/scripts/lib/package-manager.js",
+      "sourceRelativePath": "scripts/lib/package-manager.js",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/scripts/lib/package-manager.js",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "2907f840079dfe02a5029cead008b477b81d889a9b3f6278948eed7fba5271d3"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "shared-script-utils",
+      "sourcePath": "/home/tetiana/ECC/scripts/lib/utils.js",
+      "sourceRelativePath": "scripts/lib/utils.js",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/scripts/lib/utils.js",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "4eb9500af08ee25040c4b2734950b764bbbb6b3523e3956a60aa1e68c508d170"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "shared-script-utils",
+      "sourcePath": "/home/tetiana/ECC/scripts/lib/agent-data-home.js",
+      "sourceRelativePath": "scripts/lib/agent-data-home.js",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/scripts/lib/agent-data-home.js",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "afc7d0ebe7b747345063f716c18816d6351e94cc1641303a4568fe70858e5710"
+    },
+    {
+      "kind": "copy-file",
+      "moduleId": "shared-script-utils",
+      "sourcePath": "/home/tetiana/ECC/scripts/lib/path-safety.js",
+      "sourceRelativePath": "scripts/lib/path-safety.js",
+      "destinationPath": "/home/tetiana/GolandProjects/7LL/.gemini/scripts/lib/path-safety.js",
+      "strategy": "preserve-relative-path",
+      "ownership": "managed",
+      "scaffoldOnly": false,
+      "contentSha256": "542126cf47247161dd26713a1f33d34af2881db46435ac8ecef76a8be31c062c"
+    }
+  ]
+}
